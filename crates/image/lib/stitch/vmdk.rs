@@ -1,6 +1,7 @@
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 //--------------------------------------------------------------------------------------------------
 // Constants
@@ -17,12 +18,12 @@ const MAX_EXTENT_SECTORS: u64 = 4_194_304;
 /// single virtual disk.
 ///
 /// Each extent file must be 512-byte aligned. Files larger than 2 GiB are split
-/// into multiple extent lines with increasing offsets.
+/// into reusable sibling part files so every VMDK FLAT extent starts at offset 0.
 pub fn write_vmdk_descriptor(output: &Path, extents: &[&Path]) -> io::Result<()> {
     let mut total_sectors: u64 = 0;
     let mut extent_lines = Vec::new();
 
-    for (extent_idx, path) in extents.iter().enumerate() {
+    for path in extents {
         let meta = std::fs::metadata(path).map_err(|e| {
             io::Error::new(
                 e.kind(),
@@ -49,16 +50,11 @@ pub fn write_vmdk_descriptor(output: &Path, extents: &[&Path]) -> io::Result<()>
             let chunk = remaining.min(MAX_EXTENT_SECTORS);
 
             let abs_str = if sectors > MAX_EXTENT_SECTORS {
-                let path_stem = path
-                    .file_stem()
-                    .and_then(|stem| stem.to_str())
-                    .unwrap_or("extent");
-                let part_dir = path.parent().unwrap_or_else(|| Path::new("."));
-                let part_path = part_dir.join(format!(
-                    "{path_stem}.extent{extent_idx}.part{part_idx}.flat"
-                ));
+                let part_path = extent_part_path(path, part_idx);
                 copy_extent_part(&mut source, &part_path, chunk * 512)?;
-                std::fs::canonicalize(part_path)?.to_string_lossy().into_owned()
+                std::fs::canonicalize(part_path)?
+                    .to_string_lossy()
+                    .into_owned()
             } else {
                 std::fs::canonicalize(path)?.to_string_lossy().into_owned()
             };
@@ -100,8 +96,29 @@ pub fn write_vmdk_descriptor(output: &Path, extents: &[&Path]) -> io::Result<()>
 }
 
 fn copy_extent_part(source: &mut File, output: &Path, bytes: u64) -> io::Result<()> {
-    let mut output_file = File::create(output)?;
     let start = source.stream_position()?;
+
+    if let Ok(meta) = std::fs::metadata(output)
+        && meta.len() == bytes
+    {
+        source.seek(SeekFrom::Start(start + bytes))?;
+        return Ok(());
+    }
+
+    let parent = output.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("extent part {} has no parent directory", output.display()),
+        )
+    })?;
+    std::fs::create_dir_all(parent)?;
+
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+    let temp_path = output.with_extension(format!("flat.{}.{}.part", std::process::id(), nonce));
+    let mut output_file = File::create(&temp_path)?;
     let mut limited = source.take(bytes);
     let copied = io::copy(&mut limited, &mut output_file)?;
 
@@ -110,13 +127,27 @@ fn copy_extent_part(source: &mut File, output: &Path, bytes: u64) -> io::Result<
             io::ErrorKind::UnexpectedEof,
             format!(
                 "failed to copy extent part {}; expected {bytes} bytes, copied {copied}",
-                output.display()
+                temp_path.display()
             ),
         ));
     }
 
+    output_file.sync_all()?;
+    std::fs::rename(&temp_path, output)?;
     source.seek(SeekFrom::Start(start + bytes))?;
     Ok(())
+}
+
+fn extent_part_path(extent: &Path, part_idx: u64) -> PathBuf {
+    extent_parts_dir(extent).join(format!("part{part_idx}.flat"))
+}
+
+pub(crate) fn extent_parts_dir(extent: &Path) -> PathBuf {
+    let file_name = extent
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("extent");
+    extent.with_file_name(format!("{file_name}.parts"))
 }
 
 //--------------------------------------------------------------------------------------------------

@@ -47,6 +47,7 @@ const EROFS_ALIGNMENT_BYTES: u64 = 4096;
 /// ~/.microsandbox/cache/tmp/<blob>.download.lock             # download flock files
 /// ~/.microsandbox/cache/tmp/<blob>.work/                     # materialization work dirs
 /// ~/.microsandbox/cache/layers/<diff_id_safe>.erofs          # per-layer EROFS
+/// ~/.microsandbox/cache/layers/<diff_id_safe>.erofs.parts/   # reusable VMDK split parts
 /// ~/.microsandbox/cache/layers/<diff_id_safe>.erofs.lock     # materialization flock
 /// ~/.microsandbox/cache/fsmeta/<manifest_safe>.erofs         # fsmeta EROFS (fsmerge metadata)
 /// ~/.microsandbox/cache/fsmeta/<manifest_safe>.erofs.lock    # materialization flock
@@ -180,6 +181,12 @@ impl GlobalCache {
     pub fn layer_erofs_path(&self, diff_id: &Digest) -> PathBuf {
         self.layers_dir
             .join(format!("{}.erofs", diff_id.to_path_safe()))
+    }
+
+    /// Path to reusable split VMDK FLAT parts for a per-layer EROFS image.
+    pub fn layer_erofs_parts_dir(&self, diff_id: &Digest) -> PathBuf {
+        self.layers_dir
+            .join(format!("{}.erofs.parts", diff_id.to_path_safe()))
     }
 
     /// Path to the materialization lock for a layer EROFS image.

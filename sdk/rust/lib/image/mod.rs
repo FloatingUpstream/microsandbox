@@ -480,6 +480,7 @@ impl Image {
             for diff_id_str in &layer_diff_ids {
                 if let Ok(diff_id) = diff_id_str.parse::<Digest>() {
                     let _ = tokio::fs::remove_file(cache.layer_erofs_path(&diff_id)).await;
+                    let _ = tokio::fs::remove_dir_all(cache.layer_erofs_parts_dir(&diff_id)).await;
                     let _ = tokio::fs::remove_file(cache.layer_erofs_lock_path(&diff_id)).await;
                 }
             }
@@ -529,6 +530,7 @@ impl Image {
                 && let Ok(diff_id) = orphan.diff_id.parse::<Digest>()
             {
                 let _ = tokio::fs::remove_file(cache.layer_erofs_path(&diff_id)).await;
+                let _ = tokio::fs::remove_dir_all(cache.layer_erofs_parts_dir(&diff_id)).await;
                 let _ = tokio::fs::remove_file(cache.layer_erofs_lock_path(&diff_id)).await;
             }
             removed += 1;
