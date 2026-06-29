@@ -1,4 +1,5 @@
-use std::io::{self, Write};
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 //--------------------------------------------------------------------------------------------------
@@ -21,7 +22,7 @@ pub fn write_vmdk_descriptor(output: &Path, extents: &[&Path]) -> io::Result<()>
     let mut total_sectors: u64 = 0;
     let mut extent_lines = Vec::new();
 
-    for path in extents {
+    for (extent_idx, path) in extents.iter().enumerate() {
         let meta = std::fs::metadata(path).map_err(|e| {
             io::Error::new(
                 e.kind(),
@@ -41,16 +42,29 @@ pub fn write_vmdk_descriptor(output: &Path, extents: &[&Path]) -> io::Result<()>
         }
 
         let sectors = size / 512;
-        let abs_path = std::fs::canonicalize(path)?;
-        let abs_str = abs_path.to_string_lossy();
-
-        // Split into <= 2 GiB extent lines.
-        let mut offset: u64 = 0;
+        let mut source = File::open(path)?;
         let mut remaining = sectors;
+        let mut part_idx = 0u64;
         while remaining > 0 {
             let chunk = remaining.min(MAX_EXTENT_SECTORS);
-            extent_lines.push(format!("RW {chunk} FLAT \"{abs_str}\" {offset}"));
-            offset += chunk;
+
+            let abs_str = if sectors > MAX_EXTENT_SECTORS {
+                let path_stem = path
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .unwrap_or("extent");
+                let part_dir = path.parent().unwrap_or_else(|| Path::new("."));
+                let part_path = part_dir.join(format!(
+                    "{path_stem}.extent{extent_idx}.part{part_idx}.flat"
+                ));
+                copy_extent_part(&mut source, &part_path, chunk * 512)?;
+                std::fs::canonicalize(part_path)?.to_string_lossy().into_owned()
+            } else {
+                std::fs::canonicalize(path)?.to_string_lossy().into_owned()
+            };
+
+            extent_lines.push(format!("RW {chunk} FLAT \"{abs_str}\" 0"));
+            part_idx += 1;
             remaining -= chunk;
         }
 
@@ -82,6 +96,26 @@ pub fn write_vmdk_descriptor(output: &Path, extents: &[&Path]) -> io::Result<()>
     writeln!(file, "ddb.geometry.sectors = \"{sectors_per_track}\"")?;
     writeln!(file, "ddb.adapterType = \"ide\"")?;
 
+    Ok(())
+}
+
+fn copy_extent_part(source: &mut File, output: &Path, bytes: u64) -> io::Result<()> {
+    let mut output_file = File::create(output)?;
+    let start = source.stream_position()?;
+    let mut limited = source.take(bytes);
+    let copied = io::copy(&mut limited, &mut output_file)?;
+
+    if copied != bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            format!(
+                "failed to copy extent part {}; expected {bytes} bytes, copied {copied}",
+                output.display()
+            ),
+        ));
+    }
+
+    source.seek(SeekFrom::Start(start + bytes))?;
     Ok(())
 }
 
